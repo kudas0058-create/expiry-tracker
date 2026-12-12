@@ -94,15 +94,41 @@ async function halt() {
 async function stopScan() {
   await halt(); $('stopBtn').hidden = true; $('flip').hidden = true; camNote('');
 }
-async function startScan() {
+// เลือกกล้องหลักตัวหลัก: เอากล้องหลังที่เลขลำดับน้อยสุด (ปกติ camera 0 คือกล้องหลัก ส่วนอัลตร้าไวด์เลขสูงกว่า)
+function pickMain(list) {
+  const back = list.filter(c => /back|rear|environment|ຫຼັງ|หลัง/i.test(c.label || ''));
+  const pool = back.length ? back : list;
+  const num = c => { const m = /camera2?\s*(\d+)/i.exec(c.label || ''); return m ? +m[1] : 999; };
+  return pool.slice().sort((a, b) => num(a) - num(b))[0];
+}
+async function startScan(noAuto) {
+  const cfg = { fps: 10, qrbox: { width: 260, height: 140 } };
+  const onScan = async text => { if (!scanner) return; await stopScan(); openForm(text); };
+  if (!camId) { try { camId = localStorage.getItem('camId') || ''; } catch {} } // กล้องที่เคยเลือกไว้
   scanner = new Html5Qrcode('reader');
-  await scanner.start(camId || { facingMode: facing }, { fps: 10, qrbox: { width: 260, height: 140 } },
-    async text => { if (!scanner) return; await stopScan(); openForm(text); });
+  try { await scanner.start(camId || { facingMode: facing }, cfg, onScan); }
+  catch (e) {
+    if (!camId) throw e;
+    camId = ''; try { localStorage.removeItem('camId'); } catch {} // กล้องที่จำไว้ใช้ไม่ได้แล้ว
+    scanner = new Html5Qrcode('reader');
+    await scanner.start({ facingMode: facing }, cfg, onScan);
+  }
   $('stopBtn').hidden = false; $('flip').hidden = false;
-  try { // หลังได้รับอนุญาตแล้ว จึงจะรู้รายชื่อกล้องและกล้องที่ใช้อยู่
+  let running = '';
+  try { // หลังได้รับอนุญาตแล้ว จึงจะรู้รายชื่อกล้อง
     cams = await Html5Qrcode.getCameras();
-    if (!camId) { const t = scanner.getRunningTrackSettings(); camId = (t && t.deviceId) || ''; }
+    const t = scanner.getRunningTrackSettings(); running = (t && t.deviceId) || '';
   } catch { cams = []; }
+  if (!camId && !noAuto && facing === 'environment' && cams.length > 1) {
+    const main = pickMain(cams);
+    if (main && main.id !== running) { // กำลังใช้กล้องอื่น (เช่น อัลตร้าไวด์) → เปลี่ยนไปกล้องหลัก
+      await halt(); camId = main.id;
+      try { return await startScan(true); }
+      catch (e) { camId = ''; return startScan(true); }
+    }
+  }
+  if (!camId) camId = running;
+  try { if (camId) localStorage.setItem('camId', camId); } catch {}
   updateFlipLabel();
 }
 $('scanBtn').onclick = async () => {
@@ -118,7 +144,7 @@ $('flip').onclick = async () => {
   const prevId = camId, prevFacing = facing;
   await halt();
   if (cams.length > 1) { const i = camIndex(); camId = cams[(i + 1) % cams.length].id; }
-  else { camId = ''; facing = facing === 'user' ? 'environment' : 'user'; }
+  else { camId = ''; try { localStorage.removeItem('camId'); } catch {} facing = facing === 'user' ? 'environment' : 'user'; }
   try { await startScan(); }
   catch (e) {
     camNote('ສະຫຼັບກ້ອງບໍ່ໄດ້');

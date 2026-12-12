@@ -26,6 +26,8 @@ small{color:#666}
 <h1>📦 เช็ควันหมดอายุ</h1>
 <button class="main" id="scanBtn">📷 สแกนบาร์โค้ด</button>
 <div id="reader"></div>
+<button id="flip" hidden>🔄 ສະຫຼັບກ້ອງ</button>
+<small id="camMsg"></small>
 <button id="stopBtn" hidden>ปิดกล้อง</button>
 <input id="manual" inputmode="numeric" placeholder="หรือพิมพ์เลขบาร์โค้ด แล้วกด Enter">
 
@@ -68,17 +70,62 @@ async function openForm(c) {
 }
 function setImg(src) { img = src; $('preview').hidden = !src; if (src) $('preview').src = src; }
 
-async function stopScan() {
-  const s = scanner; scanner = null; $('stopBtn').hidden = true;
+var cams = [], camId = '', facing = 'environment', busy = false;
+
+function camNote(m){ $('camMsg').textContent = m || ''; }
+
+function camIndex(){
+  for (var k = 0; k < cams.length; k++) if (cams[k].id === camId) return k;
+  return -1;
+}
+
+function updateFlipLabel(){
+  var t = '🔄 ສະຫຼັບກ້ອງ';
+  var i = camIndex();
+  if (i >= 0) t += ' (' + (i + 1) + '/' + cams.length + ': ' + (cams[i].label || '') + ')';
+  else if (!cams.length) t += ' (' + (facing === 'user' ? 'ກ້ອງໜ້າ' : 'ກ້ອງຫຼັງ') + ')';
+  $('flip').textContent = t;
+}
+
+async function halt() {
+  const s = scanner; scanner = null;
   if (s) { try { await s.stop(); s.clear(); } catch {} }
 }
+async function stopScan() {
+  await halt(); $('stopBtn').hidden = true; $('flip').hidden = true; camNote('');
+}
+async function startScan() {
+  scanner = new Html5Qrcode('reader');
+  await scanner.start(camId || { facingMode: facing }, { fps: 10, qrbox: { width: 260, height: 140 } },
+    async text => { if (!scanner) return; await stopScan(); openForm(text); });
+  $('stopBtn').hidden = false; $('flip').hidden = false;
+  try { // หลังได้รับอนุญาตแล้ว จึงจะรู้รายชื่อกล้องและกล้องที่ใช้อยู่
+    cams = await Html5Qrcode.getCameras();
+    if (!camId) { const t = scanner.getRunningTrackSettings(); camId = (t && t.deviceId) || ''; }
+  } catch { cams = []; }
+  updateFlipLabel();
+}
 $('scanBtn').onclick = async () => {
-  if (scanner) return;
-  try {
-    scanner = new Html5Qrcode('reader'); $('stopBtn').hidden = false;
-    await scanner.start({ facingMode: 'environment' }, { fps: 10, qrbox: { width: 260, height: 140 } },
-      async text => { if (!scanner) return; await stopScan(); openForm(text); });
-  } catch (e) { scanner = null; $('stopBtn').hidden = true; alert('เปิดกล้องไม่ได้ กรุณาอนุญาตการใช้กล้อง'); }
+  if (scanner || busy) return;
+  busy = true;
+  try { await startScan(); }
+  catch (e) { scanner = null; $('stopBtn').hidden = true; $('flip').hidden = true; alert('เปิดกล้องไม่ได้ กรุณาอนุญาตการใช้กล้อง'); }
+  busy = false;
+};
+$('flip').onclick = async () => {
+  if (!scanner || busy) return;
+  busy = true; camNote('');
+  const prevId = camId, prevFacing = facing;
+  await halt();
+  if (cams.length > 1) { const i = camIndex(); camId = cams[(i + 1) % cams.length].id; }
+  else { camId = ''; facing = facing === 'user' ? 'environment' : 'user'; }
+  try { await startScan(); }
+  catch (e) {
+    camNote('ສະຫຼັບກ້ອງບໍ່ໄດ້');
+    camId = prevId; facing = prevFacing;
+    try { await startScan(); } catch (e2) { scanner = null; $('stopBtn').hidden = true; $('flip').hidden = true; }
+  }
+  busy = false;
 };
 $('stopBtn').onclick = stopScan;
 $('manual').onkeydown = e => { if (e.key === 'Enter') { openForm(e.target.value); e.target.value = ''; } };
